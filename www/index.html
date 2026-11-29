@@ -1794,7 +1794,19 @@ function getProjectTradeScopes(p,entitiesReady=false){
  (p.checklist||[]).forEach(cp=>{
   const detail=cp.blocId?detailsById.get(cp.blocId):detailForControlPoint(p,cp);
   if(!detail)return;
-  const type=cp.metierType||'building',tradeKey=cp.metierId?'id:'+cp.metierId:'name:'+String(cp.metier||'');
+  const type=cp.metierType==='facade'?'facade':'building',isFacade=type==='facade';
+  // Keep removed-location records stored, but never count or display them as active project progress.
+  const locations=isFacade?(detail.facades||[]):(detail.floors||[]);
+  const locationIds=isFacade?(detail.facadeIds||[]):(detail.floorIds||[]);
+  if(cp.locationId){
+   if(!locationIds.includes(cp.locationId))return;
+  }else if(cp.location&&!locations.some(name=>String(name)===String(cp.location)))return;
+  const activeTrades=scopedTradesFor(p,detail,type,cp.locationId||null);
+  const tradeIsActive=cp.metierId
+   ?activeTrades.some(item=>item.id===cp.metierId)
+   :activeTrades.some(item=>String(item.name)===String(cp.metier||''));
+  if(!tradeIsActive)return;
+  const tradeKey=cp.metierId?'id:'+cp.metierId:'name:'+String(cp.metier||'');
   const key=JSON.stringify([detail.blocId,type,tradeKey]);
   if(!matchesByTrade.has(key))matchesByTrade.set(key,[]);
   matchesByTrade.get(key).push(cp);
@@ -1810,14 +1822,7 @@ function getProjectTradeScopes(p,entitiesReady=false){
    const locations=scopedLocationIndex>=0
     ?[{id:ids[scopedLocationIndex],name:names[scopedLocationIndex]||'—'}]
     :names.map((name,i)=>({id:ids[i]||'',name})),locationIds=new Set(locations.map(x=>x.id).filter(Boolean)),locationNames=new Set(locations.map(x=>x.name));
-   let hasUnlocated=false;
-   matches.forEach(cp=>{
-    if(cp.locationId&&!locationIds.has(cp.locationId)){
-     locations.push({id:cp.locationId,name:cp.location||'—'});locationIds.add(cp.locationId);if(cp.location)locationNames.add(cp.location);
-    }else if(!cp.locationId&&cp.location&&!locationNames.has(cp.location)){
-     locations.push({id:'legacy:'+cp.location,name:cp.location});locationNames.add(cp.location);locationIds.add('legacy:'+cp.location);
-    }else if(!cp.locationId&&!cp.location)hasUnlocated=true;
-   });
+   const hasUnlocated=matches.some(cp=>!cp.locationId&&!cp.location);
    if(!locations.length||hasUnlocated){if(!locations.some(x=>!x.id&&!x.name))locations.push({id:'',name:'—'})}
    locations.forEach(loc=>{
     const locationId=loc.id||'',key=tradeProgressScopeKey(m.type,m.id,locationId);
@@ -2698,10 +2703,16 @@ $('excelImportInput').onchange=async e=>{
    const unmatched=[...existing];
    g.items.forEach(item=>{
     const exact=unmatched.findIndex(c=>excelNorm(c.name)===excelNorm(item.name));
-    if(exact>=0){const cp=unmatched.splice(exact,1)[0],d=g.detail,facade=g.type==='facade',locArr=facade?d.facades:d.floors,locIds=facade?d.facadeIds:d.floorIds,li=locArr.findIndex(x=>excelNorm(x)===excelNorm(g.location)),locationId=li>=0?locIds[li]:undefined,namesMap=facade?d.facadeTradesByLocation:d.buildingTradesByLocation,idsMap=facade?d.facadeTradeIdsByLocation:d.buildingTradeIdsByLocation,scopedNames=locationId?(namesMap||{})[locationId]||[]:[],scopedIds=locationId?(idsMap||{})[locationId]||[]:[],si=scopedNames.findIndex(x=>excelNorm(x)===excelNorm(g.trade));if(locationId&&cp.locationId!==locationId)cp.locationId=locationId;if(si>=0&&cp.metierId!==scopedIds[si])cp.metierId=scopedIds[si];if((cp.description||'')!==item.description){cp.description=item.description;updated++;}}
+    if(exact>=0){const cp=unmatched.splice(exact,1)[0],d=g.detail,facade=g.type==='facade',locArr=facade?d.facades:d.floors,locIds=facade?d.facadeIds:d.floorIds,li=locArr.findIndex(x=>excelNorm(x)===excelNorm(g.location)),locationId=li>=0?locIds[li]:undefined,namesMap=facade?d.facadeTradesByLocation:d.buildingTradesByLocation,idsMap=facade?d.facadeTradeIdsByLocation:d.buildingTradeIdsByLocation,scopedNames=locationId?(namesMap||{})[locationId]||[]:[],scopedIds=locationId?(idsMap||{})[locationId]||[]:[],si=scopedNames.findIndex(x=>excelNorm(x)===excelNorm(g.trade));if(locationId&&cp.locationId!==locationId)cp.locationId=locationId;if(si>=0&&cp.metierId!==scopedIds[si])cp.metierId=scopedIds[si];if(item.description){
+      const prior=String(cp.description||'').trim();
+      if(!prior){cp.description=item.description;updated++;}
+      else if(excelNorm(prior)!==excelNorm(item.description)&&!prior.split(/\n{2,}/).some(part=>excelNorm(part)===excelNorm(item.description))){
+       cp.description=prior+'\n\n'+item.description;updated++;
+      }
+     }}
     else{const d=g.detail,facade=g.type==='facade',tradeArr=facade?d.facadeTrades:d.buildingTrades,tradeIds=facade?d.facadeTradeIds:d.buildingTradeIds,locArr=facade?d.facades:d.floors,locIds=facade?d.facadeIds:d.floorIds,ti=tradeArr.findIndex(x=>excelNorm(x)===excelNorm(g.trade)),li=locArr.findIndex(x=>excelNorm(x)===excelNorm(g.location)),locationId=li>=0?locIds[li]:undefined,scopedIds=locationId?(facade?d.facadeTradeIdsByLocation:d.buildingTradeIdsByLocation)?.[locationId]:null,scopedNames=locationId?(facade?d.facadeTradesByLocation:d.buildingTradesByLocation)?.[locationId]:null,si=(scopedNames||[]).findIndex(x=>excelNorm(x)===excelNorm(g.trade));p.checklist.push({id:uid('cp_'),name:item.name,metier:g.trade,metierType:g.type,metierId:si>=0?scopedIds[si]:(ti>=0?tradeIds[ti]:undefined),bloc:g.bloc,blocId:g.blocId,location:g.location,locationId,description:item.description});added++;}
    });
-   unmatched.forEach(cp=>{const idx=p.checklist.indexOf(cp);if(idx>=0){p.checklist.splice(idx,1);removed++;}});
+   // Keep points absent from this workbook, including their visits, photos and manual records.
   });
   syncProjectArraysFromBlocs(p);
   p.updatedAt=new Date().toISOString();
