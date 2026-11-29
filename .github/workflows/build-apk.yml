@@ -1,3 +1,4 @@
+
 name: Build Android APK
 
 on:
@@ -16,6 +17,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -45,46 +47,79 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
           if [[ ! -d "$SDK_ROOT" ]]; then
             echo "Android SDK not found at $SDK_ROOT"
             exit 1
           fi
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -perm -u+x 2>/dev/null | head -n 1 || true)"
+
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager -perm -u+x 2>/dev/null | head -n 1 || true)"
+
           if [[ -z "$SDKMANAGER" ]]; then
             echo "sdkmanager not found under $SDK_ROOT/cmdline-tools"
             exit 1
           fi
+
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "SDKMANAGER=$SDKMAN" >> "$GITHUB_ENV"
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" --version
 
       - name: Install Android SDK packages with retry
         shell: bash
         run: |
           set -euo pipefail
+
           SDK_ROOT="$ANDROID_SDK_ROOT"
           SDKMANAGER="$SDKMANAGER"
-          packages=("platform-tools" "platforms;android-36" "build-tools;36.0.0")
+
+          packages=(
+            "platform-tools"
+            "platforms;android-36"
+            "build-tools;36.0.0"
+          )
+
           for attempt in 1 2 3; do
             echo "SDK package installation attempt $attempt/3"
+
             yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-            if "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${packages[@]}"; then exit 0; fi
-            if [[ "$attempt" -lt 3 ]]; then sleep $((attempt * 30)); fi
+
+            if "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${packages[@]}"; then
+              exit 0
+            fi
+
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep $((attempt * 30))
+            fi
           done
+
+          echo "Android SDK package installation failed."
           exit 1
 
       - name: Install npm dependencies with retry
         shell: bash
         run: |
           set -euo pipefail
+
           for attempt in 1 2 3; do
             echo "npm install attempt $attempt/3"
-            if npm install --no-audit --no-fund; then exit 0; fi
-            if [[ "$attempt" -lt 3 ]]; then sleep $((attempt * 20)); fi
+
+            if npm install --no-audit --no-fund; then
+              exit 0
+            fi
+
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep $((attempt * 20))
+            fi
           done
+
+          echo "npm dependencies installation failed."
           exit 1
 
       - name: Build printer and file bridge
@@ -94,27 +129,44 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! -d android ]]; then npx cap add android; fi
+
+          if [[ ! -d android ]]; then
+            npx cap add android
+          fi
+
           npx cap sync android
 
       - name: Build debug APK
         shell: bash
         run: |
           set -euo pipefail
+
           cd android
+
           chmod +x gradlew
-          ./gradlew --no-daemon --max-workers=2 assembleDebug --stacktrace --console=plain
+
+          ./gradlew \
+            --no-daemon \
+            --max-workers=2 \
+            assembleDebug \
+            --stacktrace \
+            --console=plain
 
       - name: Collect APK
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p apk-output
-          find android -type f -path '*/build/outputs/apk/*/*.apk' -exec cp {} apk-output/ \\;
+
+          find android -type f -path '*/build/outputs/apk/*/*.apk' \
+            -exec cp {} apk-output/ \;
+
           if [[ -z "$(find apk-output -maxdepth 1 -name '*.apk' -print -quit)" ]]; then
             echo "No APK was produced."
             exit 1
           fi
+
           ls -lh apk-output
 
       - name: Upload APK artifact
@@ -124,3 +176,10 @@ jobs:
           path: apk-output/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Build summary
+        if: success()
+        run: |
+          echo "## BÂTI PILOT APK BUILD SUCCESS" >> "$GITHUB_STEP_SUMMARY"
+          echo "APK generated successfully." >> "$GITHUB_STEP_SUMMARY"
+          echo "Artifact: Bati-Pilot-debug-APK" >> "$GITHUB_STEP_SUMMARY"
