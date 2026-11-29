@@ -2691,7 +2691,6 @@ $('excelImportInput').onchange=async e=>{
 
 async function exportChecklistExcel(){
  const p=activeProject();if(!p)return;ensureProjectEntityIds(p);
- try{await ensureXLSX();}catch(loadError){console.error('[BATI PILOT] Excel library load failed:',loadError);toast((t('excelErr')||'Erreur Excel')+' : '+(loadError?.message||loadError));return;}
  const headers=['Bloc','Étage','Métier bâtiment','Point de contrôle bâtiment','Façade','Métier façade','Point de contrôle façade','Description bâtiment','Description façade'];
  const rows=[headers],metaRows=[['rowIndex','blocId','buildingTradeId','buildingLocationId','buildingCpId','facadeTradeId','facadeLocationId','facadeCpId']];
  const details=p.blocDetails&&p.blocDetails.length?p.blocDetails:[{name:'',floors:p.floors||[],facades:p.facades||[],buildingTrades:p.buildingTrades||[],facadeTrades:p.facadeTrades||[],isMonobloc:true}];
@@ -2733,30 +2732,39 @@ async function exportChecklistExcel(){
    facade?(cp.location||''):'',facade?(cp.metier||''):'',facade?(cp.name||''):'',
    building?(cp.description||''):'',facade?(cp.description||''):'',building?cp:null,facade?cp:null,cp.blocId||'');
  });
- const ws=XLSX.utils.aoa_to_sheet(rows);
- ws['!cols']=[{wch:18},{wch:18},{wch:24},{wch:34},{wch:20},{wch:24},{wch:34},{wch:42},{wch:42}];
- const metaWs=XLSX.utils.aoa_to_sheet(metaRows);
- const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Checklist');XLSX.utils.book_append_sheet(wb,metaWs,'_BatiPilotIds');
- wb.Workbook=wb.Workbook||{};wb.Workbook.Sheets=wb.Workbook.Sheets||[];
- if(!wb.Workbook.Sheets[0])wb.Workbook.Sheets[0]={Hidden:0};
- if(!wb.Workbook.Sheets[1])wb.Workbook.Sheets[1]={Hidden:1};else wb.Workbook.Sheets[1].Hidden=1;
- const file=(p.code||p.name||'projet').replace(/[^a-z0-9-_]/gi,'_');
- const fileName=`Checklist_${file}.xlsx`;
+ // Build a standards-compliant XLSX directly (ZIP/XML), without loading SheetJS.
+ const xlsxEsc=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
+ const xlsxCol=n=>{let out='';while(n>0){let r=(n-1)%26;out=String.fromCharCode(65+r)+out;n=Math.floor((n-1)/26);}return out;};
+ const makeSheetXml=arr=>{const maxCols=Math.max(1,...arr.map(r=>r.length)),maxRows=Math.max(1,arr.length);let xml=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:${xlsxCol(maxCols)}${maxRows}"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData>`;arr.forEach((row,ri)=>{xml+=`<row r="${ri+1}">`;row.forEach((val,ci)=>{if(val===null||val===undefined||val==='')return;const ref=xlsxCol(ci+1)+(ri+1);if(typeof val==='number'&&Number.isFinite(val))xml+=`<c r="${ref}" t="n"><v>${val}</v></c>`;else xml+=`<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xlsxEsc(val)}</t></is></c>`;});xml+='</row>';});xml+='</sheetData></worksheet>';return xml;};
+ const zipFiles=[
+  {name:'[Content_Types].xml',data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'},
+  {name:'_rels/.rels',data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},
+  {name:'xl/workbook.xml',data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Checklist" sheetId="1" r:id="rId1"/><sheet name="_BatiPilotIds" sheetId="2" state="hidden" r:id="rId2"/></sheets></workbook>'},
+  {name:'xl/_rels/workbook.xml.rels',data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'},
+  {name:'xl/styles.xml',data:'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/></styleSheet>'},
+  {name:'xl/worksheets/sheet1.xml',data:makeSheetXml(rows)},
+  {name:'xl/worksheets/sheet2.xml',data:makeSheetXml(metaRows)}
+ ];
+ const encoder=new TextEncoder(),crcTable=(()=>{const a=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=(c&1)?(0xEDB88320^(c>>>1)):(c>>>1);a[n]=c>>>0;}return a;})();
+ const crc32=bytes=>{let c=0xFFFFFFFF;for(let i=0;i<bytes.length;i++)c=crcTable[(c^bytes[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0;};
+ const u16=n=>[n&255,(n>>>8)&255],u32=n=>[n&255,(n>>>8)&255,(n>>>16)&255,(n>>>24)&255];
+ const chunks=[],central=[];let offset=0;
+ const makeHeader=(length)=>new Uint8Array(length);const set16=(view,pos,val)=>view.setUint16(pos,val,true),set32=(view,pos,val)=>view.setUint32(pos,val>>>0,true);
+ zipFiles.forEach(f=>{const name=encoder.encode(f.name),data=encoder.encode(f.data),crc=crc32(data);const lh=makeHeader(30+name.length),lv=new DataView(lh.buffer);set32(lv,0,0x04034b50);set16(lv,4,20);set16(lv,6,0);set16(lv,8,0);set16(lv,10,0);set16(lv,12,0);set32(lv,14,crc);set32(lv,18,data.length);set32(lv,22,data.length);set16(lv,26,name.length);set16(lv,28,0);lh.set(name,30);chunks.push(lh,data);const ch=makeHeader(46+name.length),cv=new DataView(ch.buffer);set32(cv,0,0x02014b50);set16(cv,4,20);set16(cv,6,20);set16(cv,8,0);set16(cv,10,0);set16(cv,12,0);set16(cv,14,0);set32(cv,16,crc);set32(cv,20,data.length);set32(cv,24,data.length);set16(cv,28,name.length);set16(cv,30,0);set16(cv,32,0);set16(cv,34,0);set16(cv,36,0);set32(cv,38,0);set32(cv,42,offset);ch.set(name,46);central.push(ch);offset+=lh.length+data.length;});
+ const centralLen=central.reduce((n,b)=>n+b.length,0),end=makeHeader(22),ev=new DataView(end.buffer);set32(ev,0,0x06054b50);set16(ev,4,0);set16(ev,6,0);set16(ev,8,zipFiles.length);set16(ev,10,zipFiles.length);set32(ev,12,centralLen);set32(ev,16,offset);set16(ev,20,0);
+ const zipBlob=new Blob([...chunks,...central,end],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+ const file=(p.code||p.name||'projet').replace(/[^a-z0-9-_]/gi,'_');const fileName=`Checklist_${file}.xlsx`;
  try{
   const isNative=!!(window.Capacitor&&typeof window.Capacitor.isNativePlatform==='function'&&window.Capacitor.isNativePlatform());
   if(isNative){
-   const base64=XLSX.write(wb,{bookType:'xlsx',type:'base64'});
-   const bridge=await import('./printer-bridge.js');
-   await bridge.saveBase64File(base64,fileName,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-   toast(currentLang==='fr'?'Fichier Excel prêt : choisissez où l’enregistrer ou le partager.':'ملف Excel جاهز: اختر مكان حفظه أو مشاركته.');
+   const bytes=new Uint8Array(await zipBlob.arrayBuffer());let binary='';const step=0x8000;for(let i=0;i<bytes.length;i+=step)binary+=String.fromCharCode(...bytes.subarray(i,Math.min(i+step,bytes.length)));const base64=btoa(binary);
+   const bridge=await import('./printer-bridge.js');await bridge.saveBase64File(base64,fileName,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+   toast(currentLang==='fr'?'Export Excel terminé.':'تم تصدير ملف Excel بنجاح.');
   }else{
-   XLSX.writeFile(wb,fileName);
+   const url=URL.createObjectURL(zipBlob),a=document.createElement('a');a.href=url;a.download=fileName;a.style.display='none';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
    toast(currentLang==='fr'?'Export Excel terminé.':'تم تصدير ملف Excel بنجاح.');
   }
- }catch(error){
-  console.error('[BATI PILOT] Excel export failed:',error);
-  toast(currentLang==='fr'?'Échec de l’export Excel : vérifiez le stockage ou le partage.':'تعذر تصدير Excel. تحقق من مساحة التخزين أو خيارات المشاركة.');
- }
+ }catch(error){console.error('[BATI PILOT] Excel export failed:',error);toast(currentLang==='fr'?'Échec de l’export Excel : '+(error?.message||error):'تعذر تصدير Excel: '+(error?.message||error));}
 }
 $('excelExportBtn').onclick=exportChecklistExcel;
 
