@@ -16,7 +16,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,59 +36,73 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      # Avoid android-actions/setup-android: its SDK initialization failed in the previous run.
-      # Use the Android SDK already provisioned on GitHub-hosted Ubuntu runners.
-      - name: Configure preinstalled Android SDK
+      - name: Configure preinstalled Android SDK (robust)
         shell: bash
         run: |
-          set -euo pipefail
+          set -eo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           if [[ ! -d "$SDK_ROOT" ]]; then
-            echo "Android SDK directory not found: $SDK_ROOT"
-            echo "Runner SDK environment: ANDROID_HOME=${ANDROID_HOME:-unset}, ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+            for candidate in /usr/local/lib/android/sdk /opt/android-sdk /opt/android; do
+              if [[ -d "$candidate" ]]; then SDK_ROOT="$candidate"; break; fi
+            done
+          fi
+          if [[ ! -d "$SDK_ROOT" ]]; then
+            echo "Android SDK directory not found. ANDROID_HOME=${ANDROID_HOME:-unset}; ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
             exit 1
           fi
-          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$SDKMANAGER" ]]; then
-            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -perm -u+x 2>/dev/null | head -n 1 || true)
-          fi
-          if [[ -z "$SDKMANAGER" || ! -x "$SDKMANAGER" ]]; then
-            echo "sdkmanager not found in $SDK_ROOT/cmdline-tools"
-            find "$SDK_ROOT" -maxdepth 4 -type f -name sdkmanager -print || true
-            exit 1
+          SDK_MANAGER_PATH=""
+          for candidate in "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "$SDK_ROOT/tools/bin/sdkmanager"; do
+            if [[ -x "$candidate" ]]; then SDK_MANAGER_PATH="$candidate"; break; fi
+          done
+          if [[ -z "$SDK_MANAGER_PATH" ]]; then
+            SDK_MANAGER_PATH="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -perm -u+x 2>/dev/null | head -n 1 || true)"
           fi
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "SDKMANAGER=$SDKMAN" >> "$GITHUB_ENV"
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --version
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          if [[ -n "$SDK_MANAGER_PATH" && -x "$SDK_MANAGER_PATH" ]]; then
+            echo "SDK_MANAGER_PATH=$SDK_MANAGER_PATH" >> "$GITHUB_ENV"
+            echo "$(dirname "$SDK_MANAGER_PATH")" >> "$GITHUB_PATH"
+            "$SDK_MANAGER_PATH" --sdk_root="$SDK_ROOT" --version || true
+          else
+            echo "sdkmanager not available; will use preinstalled SDK packages only."
+            echo "SDK_MANAGER_PATH=" >> "$GITHUB_ENV"
+          fi
+          echo "Android SDK configured at: $SDK_ROOT"
 
-      - name: Install Android SDK packages with retry
+      - name: Install only missing Android SDK packages with retry
         shell: bash
         run: |
-          set -uo pipefail
-          packages=("platform-tools" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "build-tools;36.0.0")
-          for attempt in 1 2 3 4; do
-            echo "SDK package install attempt $attempt/4"
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "${packages[@]}" && exit 0
-            status=$?
-            if [[ "$attempt" -lt 4 ]]; then
-              delay=$((attempt * 30))
-              echo "sdkmanager failed (exit $status); retrying after ${delay}s"
-              sleep "$delay"
-            fi
+          set -eo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          needed=()
+          [[ -d "$SDK_ROOT/platform-tools" ]] || needed+=("platform-tools")
+          [[ -d "$SDK_ROOT/platforms/android-35" ]] || needed+=("platforms;android-35")
+          [[ -d "$SDK_ROOT/build-tools/35.0.0" ]] || needed+=("build-tools;35.0.0")
+          if [[ ${#needed[@]} -eq 0 ]]; then
+            echo "Required SDK packages are already installed; skip sdkmanager downloads."
+            exit 0
+          fi
+          SDK_MANAGER_PATH="${SDK_MANAGER_PATH:-}"
+          if [[ -z "$SDK_MANAGER_PATH" || ! -x "$SDK_MANAGER_PATH" ]]; then
+            echo "Missing SDK packages: ${needed[*]} but sdkmanager is unavailable on runner."
+            exit 1
+          fi
+          for attempt in 1 2 3; do
+            echo "Install missing SDK packages attempt $attempt/3: ${needed[*]}"
+            yes | "$SDK_MANAGER_PATH" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+            if "$SDK_MANAGER_PATH" --sdk_root="$SDK_ROOT" "${needed[@]}"; then exit 0; fi
+            if [[ "$attempt" -lt 3 ]]; then sleep $((attempt * 25)); fi
           done
-          echo "SDK package installation failed after retries."
+          echo "SDK package install failed after retry attempts."
           exit 1
 
       - name: Locate Android Gradle project and wrapper
         id: android_project
         shell: bash
         run: |
-          set -euo pipefail
+          set -eo pipefail
           if [[ -f android/gradlew ]]; then
             echo "project_dir=android" >> "$GITHUB_OUTPUT"
             echo "wrapper=android/gradlew" >> "$GITHUB_OUTPUT"
@@ -98,7 +111,7 @@ jobs:
             echo "wrapper=./gradlew" >> "$GITHUB_OUTPUT"
           else
             echo "ERROR: Gradle wrapper not found (android/gradlew or ./gradlew)."
-            find . -maxdepth 4 -type f \( -name 'gradlew' -o -name 'gradle-wrapper.properties' -o -name 'build.gradle' -o -name 'build.gradle.kts' \) -print
+            find . -maxdepth 5 -type f \( -name 'gradlew' -o -name 'gradle-wrapper.properties' -o -name 'build.gradle' -o -name 'build.gradle.kts' \) -print
             exit 1
           fi
 
@@ -110,17 +123,12 @@ jobs:
         env:
           PROJECT_DIR: ${{ steps.android_project.outputs.project_dir }}
         run: |
-          set -uo pipefail
+          set -eo pipefail
           cd "$PROJECT_DIR"
           for attempt in 1 2 3 4; do
             echo "Gradle build attempt $attempt/4"
-            ./gradlew --no-daemon --max-workers=1 --no-parallel assembleDebug --stacktrace --console=plain && exit 0
-            status=$?
-            if [[ "$attempt" -lt 4 ]]; then
-              delay=$((attempt * 45))
-              echo "Gradle build failed (exit $status); waiting ${delay}s before retry."
-              sleep "$delay"
-            fi
+            if ./gradlew --no-daemon --max-workers=1 --no-parallel assembleDebug --stacktrace --console=plain; then exit 0; fi
+            if [[ "$attempt" -lt 4 ]]; then sleep $((attempt * 45)); fi
           done
           echo "Gradle build failed after 4 attempts."
           exit 1
@@ -128,7 +136,7 @@ jobs:
       - name: Collect APK files
         shell: bash
         run: |
-          set -euo pipefail
+          set -eo pipefail
           mkdir -p apk-output
           find . -type f -path '*/build/outputs/apk/*/*.apk' -not -path './apk-output/*' -print -exec cp '{}' apk-output/ \;
           if [[ -z "$(find apk-output -maxdepth 1 -type f -name '*.apk' -print -quit)" ]]; then
