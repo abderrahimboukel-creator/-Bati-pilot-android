@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      # 1. Download project
+      # 1. Checkout project
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -39,7 +39,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      # 4. Setup Python for icon generation
+      # 4. Setup Python
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -147,7 +147,7 @@ jobs:
         run: npm run build:printer-bridge
 
       # 10. Create Android platform and sync Capacitor
-      - name: Create Android platform if absent and sync Capacitor
+      - name: Create Android platform and sync Capacitor
         shell: bash
         run: |
           set -euo pipefail
@@ -158,8 +158,8 @@ jobs:
 
           npx cap sync android
 
-      # 11. Generate BATI PILOT Android launcher icons
-      - name: Generate BATI PILOT launcher icons
+      # 11. Generate exact original PNG launcher icons
+      - name: Generate BATI PILOT original PNG icons
         shell: bash
         run: |
           set -euo pipefail
@@ -167,7 +167,7 @@ jobs:
           ICON="assets/bati-pilot-icon.png"
 
           if [[ ! -s "$ICON" ]]; then
-            echo "BATI PILOT icon not found: $ICON"
+            echo "Original PNG icon not found: $ICON"
             exit 1
           fi
 
@@ -176,16 +176,17 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           from PIL import Image
-          import xml.etree.ElementTree as ET
+          import re
 
-          # Read original BATI PILOT logo
+          # Load the original PNG without changing its design.
           source = Image.open(
               "assets/bati-pilot-icon.png"
           ).convert("RGBA")
 
-          res = Path("android/app/src/main/res")
+          print("Original PNG dimensions:", source.size)
 
-          # Generate launcher icons for all Android densities
+          # Generate Android launcher sizes.
+          # Preserve the original image, colors, proportions and transparency.
           sizes = {
               "mdpi": 48,
               "hdpi": 72,
@@ -194,9 +195,15 @@ jobs:
               "xxxhdpi": 192
           }
 
+          res = Path("android/app/src/main/res")
+
           for density, size in sizes.items():
+
               folder = res / f"mipmap-{density}"
-              folder.mkdir(parents=True, exist_ok=True)
+              folder.mkdir(
+                  parents=True,
+                  exist_ok=True
+              )
 
               icon = source.resize(
                   (size, size),
@@ -205,85 +212,42 @@ jobs:
 
               icon.save(
                   folder / "ic_launcher.png",
+                  format="PNG",
                   optimize=True
               )
 
               icon.save(
                   folder / "ic_launcher_round.png",
+                  format="PNG",
                   optimize=True
               )
 
-          # Generate adaptive icon foreground
-          foreground = Image.new(
-              "RGBA",
-              (432, 432),
-              (0, 0, 0, 0)
-          )
+              print(
+                  f"Generated {density}: {size}x{size}"
+              )
 
-          logo = source.resize(
-              (288, 288),
-              Image.Resampling.LANCZOS
-          )
-
-          foreground.alpha_composite(
-              logo,
-              (72, 72)
-          )
-
-          drawable = res / "drawable"
-          drawable.mkdir(
-              parents=True,
-              exist_ok=True
-          )
-
-          foreground.save(
-              drawable / "ic_launcher_foreground.png",
-              optimize=True
-          )
-
-          # Generate adaptive icon background
-          values = res / "values"
-          values.mkdir(
-              parents=True,
-              exist_ok=True
-          )
-
-          background_xml = '''<?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <color name="bati_pilot_launcher_background">#061B3E</color>
-          </resources>
-          '''
-
-          (values / "bati_pilot_launcher_background.xml").write_text(
-              background_xml,
-              encoding="utf-8"
-          )
-
-          # Generate Android adaptive icon definitions
+          # Remove adaptive icon definitions.
+          # This prevents Android from replacing the original PNG
+          # with a separately composed foreground/background design.
           adaptive = res / "mipmap-anydpi-v26"
-          adaptive.mkdir(
-              parents=True,
-              exist_ok=True
-          )
 
-          adaptive_xml = '''<?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@color/bati_pilot_launcher_background"/>
-              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
-          </adaptive-icon>
-          '''
+          if adaptive.exists():
+              for filename in (
+                  "ic_launcher.xml",
+                  "ic_launcher_round.xml"
+              ):
+                  file = adaptive / filename
 
-          (adaptive / "ic_launcher.xml").write_text(
-              adaptive_xml,
-              encoding="utf-8"
-          )
+                  if file.exists():
+                      file.unlink()
+                      print("Removed:", file)
 
-          (adaptive / "ic_launcher_round.xml").write_text(
-              adaptive_xml,
-              encoding="utf-8"
-          )
+              try:
+                  adaptive.rmdir()
+              except OSError:
+                  pass
 
-          # Update AndroidManifest.xml
+          # Update the Android application manifest.
           manifest = Path(
               "android/app/src/main/AndroidManifest.xml"
           )
@@ -293,43 +257,83 @@ jobs:
                   "AndroidManifest.xml not found"
               )
 
-          ET.register_namespace(
-              "android",
-              "http://schemas.android.com/apk/res/android"
+          content = manifest.read_text(
+              encoding="utf-8"
           )
 
-          tree = ET.parse(manifest)
-          root = tree.getroot()
+          match = re.search(
+              r'<application\b[^>]*>',
+              content
+          )
 
-          app = root.find("application")
-
-          if app is None:
+          if not match:
               raise RuntimeError(
                   "Application element not found"
               )
 
-          ns = "{http://schemas.android.com/apk/res/android}"
+          app_tag = match.group(0)
 
-          app.set(
-              ns + "icon",
-              "@mipmap/ic_launcher"
+          # Remove roundIcon so Android uses the same original PNG.
+          app_tag = re.sub(
+              r'\s+android:roundIcon\s*=\s*["\'][^"\']*["\']',
+              '',
+              app_tag
           )
 
-          app.set(
-              ns + "roundIcon",
-              "@mipmap/ic_launcher_round"
+          # Set the original PNG launcher resource.
+          if re.search(
+              r'\bandroid:icon\s*=',
+              app_tag
+          ):
+              app_tag = re.sub(
+                  r'\bandroid:icon\s*=\s*["\'][^"\']*["\']',
+                  'android:icon="@mipmap/ic_launcher"',
+                  app_tag
+              )
+          else:
+              app_tag = app_tag[:-1] + (
+                  ' android:icon="@mipmap/ic_launcher">'
+              )
+
+          content = (
+              content[:match.start()]
+              + app_tag
+              + content[match.end():]
           )
 
-          tree.write(
-              manifest,
-              encoding="utf-8",
-              xml_declaration=True
+          manifest.write_text(
+              content,
+              encoding="utf-8"
           )
 
-          print("BATI PILOT ICONS GENERATED SUCCESSFULLY")
+          print("Original PNG launcher icon configured.")
+          print("BATI PILOT icon generation completed.")
           PY
 
-      # 12. Build debug APK
+      # 12. Verify generated icons
+      - name: Verify BATI PILOT launcher icons
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+
+            ICON="android/app/src/main/res/mipmap-${density}/ic_launcher.png"
+
+            if [[ ! -s "$ICON" ]]; then
+              echo "Missing icon: $ICON"
+              exit 1
+            fi
+
+            echo "Verified: $ICON"
+          done
+
+          grep -q 'android:icon="@mipmap/ic_launcher"' \
+            android/app/src/main/AndroidManifest.xml
+
+          echo "All launcher icons verified successfully."
+
+      # 13. Build debug APK
       - name: Build debug APK
         shell: bash
         run: |
@@ -346,7 +350,7 @@ jobs:
             --stacktrace \
             --console=plain
 
-      # 13. Collect APK
+      # 14. Collect APK
       - name: Collect APK
         shell: bash
         run: |
@@ -366,7 +370,7 @@ jobs:
 
           ls -lh apk-output
 
-      # 14. Upload APK
+      # 15. Upload APK artifact
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -375,12 +379,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # 15. Build summary
+      # 16. Build summary
       - name: Build summary
         if: success()
         shell: bash
         run: |
-          echo "## BATI PILOT APK BUILD SUCCESS" >> "$GITHUB_STEP_SUMMARY"
-          echo "APK generated successfully." >> "$GITHUB_STEP_SUMMARY"
-          echo "Launcher icons generated from original assets." >> "$GITHUB_STEP_SUMMARY"
+          echo "## BATI PILOT BUILD SUCCESS" >> "$GITHUB_STEP_SUMMARY"
+          echo "Original PNG launcher icons installed." >> "$GITHUB_STEP_SUMMARY"
+          echo "Android APK generated successfully." >> "$GITHUB_STEP_SUMMARY"
           echo "Artifact: Bati-Pilot-debug-APK" >> "$GITHUB_STEP_SUMMARY"
