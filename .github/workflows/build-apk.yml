@@ -22,16 +22,22 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
-          cache-dependency-path: |
-            **/gradle-wrapper.properties
-            **/*.gradle
-            **/*.gradle.kts
-            **/gradle.properties
+
+      # Cache Gradle directly; unlike setup-java's Gradle cache, this does not
+      # require gradle-wrapper.properties/build files to exist at checkout time.
+      - name: Cache Gradle files
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/gradle-wrapper.properties', '**/*.gradle', '**/*.gradle.kts', '**/gradle.properties', '.github/workflows/build-apk.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -52,13 +58,16 @@ jobs:
             echo "wrapper=./gradlew" >> "$GITHUB_OUTPUT"
           else
             echo "ERROR: Gradle wrapper not found (android/gradlew or ./gradlew)."
+            echo "Ensure the Android project and Gradle wrapper are committed to this repository."
+            echo "Checked repository root: $PWD"
+            find . -maxdepth 3 -type f \( -name 'gradlew' -o -name 'build.gradle' -o -name 'build.gradle.kts' -o -name 'gradle-wrapper.properties' \) -print
             exit 1
           fi
 
       - name: Make Gradle wrapper executable
         run: chmod +x "${{ steps.android_project.outputs.wrapper }}"
 
-      - name: Build debug APK with cache and retry for Maven rate limits
+      - name: Build debug APK with retry for Maven rate limits
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.android_project.outputs.project_dir }}
