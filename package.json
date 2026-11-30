@@ -9,7 +9,7 @@
     "android:sync": "cap sync android",
     "build:printer-bridge": "esbuild printer-bridge-entry.js --bundle --format=esm --platform=browser --outfile=www/printer-bridge.js",
     "desktop:start": "electron .",
-    "desktop:dist": "electron-builder --win nsis --x64"
+    "desktop:dist": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
     "@capacitor/android": "^8.0.0",
