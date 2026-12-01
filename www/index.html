@@ -1477,6 +1477,9 @@ function openDB(){return new Promise((resolve,reject)=>{const req=indexedDB.open
 function tx(mode='readonly'){return db.transaction(STORE,mode).objectStore(STORE)}
 function getAll(){return new Promise((resolve,reject)=>{const r=tx().getAll();r.onsuccess=()=>resolve(r.result||[]);r.onerror=()=>reject(r.error)})}
 function put(p,options={}){
+ // Touch the project timestamp on every local write so cloud sync can detect
+ // nested changes too (including deleting a PV de réunion or coordination item).
+ p.updatedAt=new Date().toISOString();
  const pageAtWrite=options.historyPage||activeTab,mediaRecords=[];externalizeProjectMedia(p,mediaRecords);
  return new Promise((resolve,reject)=>{
   const transaction=db.transaction(mediaRecords.length?[STORE,MEDIA_STORE]:[STORE],'readwrite'),projectStore=transaction.objectStore(STORE);
@@ -3689,20 +3692,33 @@ body.bp-login-gated>*:not(#bpCloudPanel):not(script):not(style){visibility:hidde
 #bpCloudPanel{display:block;position:fixed;z-index:999999;top:50%;left:50%;transform:translate(-50%,-50%);max-width:420px;width:calc(100% - 32px);background:var(--card,#fff);color:var(--text,#111);border:1px solid #8aa4bd;border-radius:16px;padding:18px;box-shadow:0 8px 28px #0005,0 0 0 100vmax #102d46;font:16px system-ui;box-sizing:border-box}
 #bpCloudPanel input{width:100%;padding:12px;margin:8px 0;border-radius:10px;border:1px solid #aaa;box-sizing:border-box;font-size:16px}#bpCloudPanel button{padding:11px 13px;margin:5px 3px;border-radius:10px;cursor:pointer;font-size:16px}
 #bpCloudStatus{font-size:13px;white-space:pre-wrap;margin-top:8px}
-body:not(.bp-login-gated) #bpCloudPanel{display:none!important;}#bpSyncActivity{position:sticky;top:0;left:0;right:0;width:100%;z-index:999998;background:#087b36;color:#fff;text-align:center;font:bold 12px system-ui;padding:5px 8px;box-sizing:border-box;box-shadow:0 2px 5px #0003;display:block;min-height:26px;}
+body:not(.bp-login-gated) #bpCloudPanel{display:none!important;}#bpSyncActivity{position:sticky;top:0;left:0;right:0;width:100%;z-index:999998;background:#087b36;color:#fff;text-align:center;font:bold 12px system-ui;padding:5px 8px;box-sizing:border-box;box-shadow:0 2px 5px #0003;display:flex;align-items:center;justify-content:center;gap:8px;min-height:34px;}#bpSyncMessage{flex:1;min-width:0;text-align:center;overflow-wrap:anywhere}#bpLogoutBtn{display:none;flex:0 0 auto;border:1px solid #ffffff99;border-radius:7px;background:#fff;color:#075b2a;font-weight:800;padding:6px 10px;margin:0;cursor:pointer;font-size:12px}body:not(.bp-login-gated) #bpLogoutBtn{display:inline-flex;align-items:center;justify-content:center}#bpLogoutBtn:disabled{opacity:.65;cursor:wait}@media(max-width:480px){#bpSyncActivity{gap:5px;padding:5px}#bpLogoutBtn{font-size:11px;padding:6px 7px}}
 </style>
-<div id="bpSyncActivity">BATI PILOT · بانتظار الاتصال</div>
+<div id="bpSyncActivity"><span id="bpSyncMessage">BATI PILOT · بانتظار الاتصال</span><button type="button" id="bpLogoutBtn" title="تسجيل الخروج من الحساب">↪ تسجيل الخروج</button></div>
 <div id="bpCloudPanel"><b>BATI PILOT · Connexion</b><input id="bpCloudEmail" type="email" placeholder="Email"><input id="bpCloudPassword" type="password" placeholder="Mot de passe"><button id="bpCloudSignup">Créer compte</button><button id="bpCloudLogin">Connexion</button><div id="bpCloudStatus">Connexion cloud requise</div></div>
 <script>
 (()=>{
  const URL='https://firciibnasroatnoqizl.supabase.co',KEY='sb_publishable_mXMTOVODxAjyTVjvEkZC4g_yX6f08ac';
  const status=s=>document.getElementById('bpCloudStatus').textContent=s;
- const activity=s=>{const el=document.getElementById('bpSyncActivity');el.textContent='BATI PILOT · '+s;el.style.display='block';};const activityBar=document.getElementById('bpSyncActivity');if(activityBar&&document.body.firstChild!==activityBar)document.body.insertBefore(activityBar,document.body.firstChild);
+ const activity=s=>{const el=document.getElementById('bpSyncMessage')||document.getElementById('bpSyncActivity');if(el)el.textContent='BATI PILOT · '+s;const bar=document.getElementById('bpSyncActivity');if(bar)bar.style.display='flex';};const activityBar=document.getElementById('bpSyncActivity');if(activityBar&&document.body.firstChild!==activityBar)document.body.insertBefore(activityBar,document.body.firstChild);
  const panel=document.getElementById('bpCloudPanel');const gate=()=>{document.body.classList.add('bp-login-gated');if(panel)panel.style.display='block';},showApp=()=>{document.body.classList.remove('bp-login-gated');if(panel)panel.style.display='none';};gate();
  if(!window.supabase?.createClient){status('SDK non chargé. Internet requis.');return;}
  const client=window.supabase.createClient(URL,KEY),email=()=>document.getElementById('bpCloudEmail').value.trim(),pass=()=>document.getElementById('bpCloudPassword').value;
+ const logoutButton=document.getElementById('bpLogoutBtn');
+ if(logoutButton)logoutButton.onclick=async()=>{
+  if(!confirm('هل تريد تسجيل الخروج من حساب BATI PILOT؟'))return;
+  logoutButton.disabled=true;logoutButton.textContent='جارٍ الخروج…';
+  try{
+   const {error}=await client.auth.signOut();if(error)throw error;
+   document.getElementById('bpCloudEmail').value='';
+   document.getElementById('bpCloudPassword').value='';
+   status('تم تسجيل الخروج. أدخل البريد الإلكتروني وكلمة المرور للمتابعة.');
+   gate();
+  }catch(error){console.error('[BATI PILOT] Sign out failed:',error);alert('تعذر تسجيل الخروج: '+(error.message||error));}
+  finally{logoutButton.disabled=false;logoutButton.textContent='↪ تسجيل الخروج';}
+ };
  let syncBusy=false,syncPending=false,pendingSyncReason='مزامنة تغييرات مؤجلة',channel=null,polling=null,localChangeTimer=null;
- window.addEventListener('bp-local-change',e=>{activity('تغيير محلي محفوظ · تجهيز المزامنة…');if(localChangeTimer)clearTimeout(localChangeTimer);localChangeTimer=setTimeout(()=>cloudSync('مزامنة تغيير محلي'),700)});
+ window.addEventListener('bp-local-change',e=>{activity('تغيير محلي محفوظ · تجهيز المزامنة…');if(localChangeTimer)clearTimeout(localChangeTimer);localChangeTimer=setTimeout(()=>cloudSync('مزامنة تغيير محلي'),220)});
  document.getElementById('bpCloudSignup').onclick=async()=>{if(!email()||pass().length<6){status('Entrez email et mot de passe (6 caractères minimum).');return}status('Création du compte…');let {data,error}=await client.auth.signUp({email:email(),password:pass()});status(error?error.message:'Compte créé. Vérifiez votre email si confirmation requise.');if(data?.session){showApp();await cloudSync('Connexion initiale');}};
  document.getElementById('bpCloudLogin').onclick=async()=>{status('Connexion…');let {data,error}=await client.auth.signInWithPassword({email:email(),password:pass()});if(error){status(error.message);return}showApp();status('Connecté · Synchronisation automatique');await cloudSync('Connexion');startRealtime();};
  async function cloudSync(reason='Synchronisation automatique'){if(syncBusy){syncPending=true;pendingSyncReason=reason;return}syncBusy=true;activity(reason+' · vérification des projets…');try{
@@ -3714,7 +3730,13 @@ body:not(.bp-login-gated) #bpCloudPanel{display:none!important;}#bpSyncActivity{
   let tombstones=[];try{tombstones=JSON.parse(localStorage.getItem('bp_project_tombstones_v1')||'[]')}catch{}
   for(const tomb of tombstones){const key=String(tomb.id),r=cloudMap.get(key);if(r){if(!r.deleted_at||stamp(r.deleted_at)<stamp(tomb.deletedAt)){toUpload.push({...r,user_id:user.id,project_key:key,updated_at:tomb.deletedAt,deleted_at:tomb.deletedAt});cloudMap.set(key,{...r,deleted_at:tomb.deletedAt,updated_at:tomb.deletedAt})}}else{toUpload.push({user_id:user.id,project_key:key,project_data:{id:key,deleted:true},updated_at:tomb.deletedAt,deleted_at:tomb.deletedAt});cloudMap.set(key,{project_key:key,project_data:{id:key,deleted:true},updated_at:tomb.deletedAt,deleted_at:tomb.deletedAt})}}
   for(const p of local){const key=String(p.id),r=cloudMap.get(key);if(tombstones.some(x=>String(x.id)===key))continue;if(r?.deleted_at)continue;if(!r){let data=await api.hydrateProjectMedia(p);toUpload.push({user_id:user.id,project_key:key,project_data:data,updated_at:p.updatedAt||new Date().toISOString(),deleted_at:null});continue}
-    const cp=r.project_data||{},lt=stamp(p),ct=Math.max(stamp(cp),stamp(r));if(lt>ct){let data=await api.hydrateProjectMedia(p);toUpload.push({user_id:user.id,project_key:key,project_data:data,updated_at:p.updatedAt||new Date().toISOString(),deleted_at:null})}
+    const cp=r.project_data||{},lt=stamp(p),ct=Math.max(stamp(cp),stamp(r));
+    // Older app builds saved nested PV deletions without refreshing project.updatedAt.
+    // When timestamps tie, compare the actual local snapshot with the cloud snapshot;
+    // upload the differing local snapshot so a previously deleted PV is removed remotely.
+    const localSnapshot=await api.hydrateProjectMedia(p);
+    const sameSnapshot=JSON.stringify(localSnapshot)===JSON.stringify(cp);
+    if(lt>ct||(lt===ct&&!sameSnapshot)){toUpload.push({user_id:user.id,project_key:key,project_data:localSnapshot,updated_at:p.updatedAt||new Date().toISOString(),deleted_at:null})}
   }
   if(toUpload.length){activity('رفع تحديثات وحذف…');let {error:e}=await client.from('bati_pilot_projects').upsert(toUpload,{onConflict:'user_id,project_key'});if(e)throw e}
   activity('استقبال تحديثات الجهاز الآخر…');let {data:latest,error:e2}=await client.from('bati_pilot_projects').select('*').eq('user_id',user.id);if(e2)throw e2;
@@ -3723,7 +3745,9 @@ body:not(.bp-login-gated) #bpCloudPanel{display:none!important;}#bpSyncActivity{
   }
   await api.loadProjects();activity('مزامنة ناجحة · '+(toUpload.length?'إرسال '+toUpload.length+' تحديث/حذف':'لا تغييرات مرسلة')+' · '+(deletedPulled?'حذف '+deletedPulled+' مشروع محلياً':'')+' · '+(pulled?'استقبال '+pulled+' مشروع':'البيانات محدثة'));
  }catch(e){console.error(e);activity('تعذر المزامنة · '+(e.message||e));}finally{syncBusy=false;if(syncPending){syncPending=false;const nextReason=pendingSyncReason;setTimeout(()=>cloudSync(nextReason),250)}}}
- function startRealtime(){if(channel)return;channel=client.channel('bati-pilot-live-sync').on('postgres_changes',{event:'*',schema:'public',table:'bati_pilot_projects'},payload=>{activity('الجهاز الآخر غيّر بيانات مشروع · تحديث البيانات…');cloudSync('تحديث من جهاز آخر');}).subscribe(state=>{if(state==='SUBSCRIBED')activity('متصل · مراقبة تحديثات الجهاز الآخر');});if(!polling)polling=setInterval(()=>cloudSync('مزامنة دورية'),15000);}
+ function startRealtime(){if(channel)return;channel=client.channel('bati-pilot-live-sync').on('postgres_changes',{event:'*',schema:'public',table:'bati_pilot_projects'},payload=>{activity('الجهاز الآخر غيّر بيانات مشروع · تحديث البيانات…');cloudSync('تحديث من جهاز آخر');}).subscribe(state=>{if(state==='SUBSCRIBED')activity('متصل · مراقبة تحديثات الجهاز الآخر');});if(!polling)polling=setInterval(()=>cloudSync('مزامنة دورية'),8000);}
+ window.addEventListener('online',()=>{cloudSync('عودة الاتصال بالإنترنت');});
+ document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')cloudSync('استئناف التطبيق');});
  client.auth.getSession().then(async({data})=>{if(data.session){showApp();activity('متصل · بدء المزامنة');await cloudSync('استعادة الجلسة');startRealtime()}else gate()});
  client.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_IN'&&session){showApp();setTimeout(()=>{cloudSync('تسجيل الدخول');startRealtime()},0)}else if(event==='SIGNED_OUT'){gate();activity('تم تسجيل الخروج');if(channel){client.removeChannel(channel);channel=null}if(polling){clearInterval(polling);polling=null}}});
 })();
