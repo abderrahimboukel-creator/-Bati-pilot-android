@@ -3072,7 +3072,7 @@ function renderCoordPage(){
 ${coordEsc(m.members||'—')}
 
 <b>Points et décisions abordés</b>
-${coordEsc(m.points||'—')}${(m.photos||[]).length?`<div><b>Photos jointes :</b> ${(m.photos||[]).length}</div>`:''}${(m.pdfs||[]).length?`<div><b>PDF joints :</b> ${(m.pdfs||[]).map((f,i)=>`<button type="button" class="secondary small" data-meeting-pdf-open="${i}">📄 ${coordEsc(f.name)}</button>`).join(' ')}</div>`:''}</div></article>`,170)}else $('coordMeetings').innerHTML='<div class="empty-state">Aucun PV de réunion enregistré pour cette page.</div>';
+${coordEsc(m.points||'—')}${(m.photos||[]).length?`<div><b>Photos jointes :</b> ${(m.photos||[]).length}</div>`:''}${(m.pdfs||[]).length?`<div><b>PDF joints :</b> ${(m.pdfs||[]).map((f,i)=>`<button type="button" class="secondary small" data-meeting-pdf-open="${i}">📄 ${coordEsc(f.name)}</button>`).join(' ')}</div>`:''}${(m.wordFiles||[]).length?`<div><b>Fichiers Word joints :</b> ${(m.wordFiles||[]).map((f,i)=>`<button type="button" class="secondary small" data-meeting-word-open="${i}">📝 ${coordEsc(f.name)}</button>`).join(' ')}</div>`:''}</div></article>`,170)}else $('coordMeetings').innerHTML='<div class="empty-state">Aucun PV de réunion enregistré pour cette page.</div>';
 }
 async function printCoordItem(item){
  const p=activeProject();if(!p||!item)return;
@@ -3124,14 +3124,40 @@ async function openAttachedPdf(pdf){
  }
 }
 
+async function openAttachedWord(file){
+ if(!file||typeof file.data!=='string'){toast(currentLang==='ar'?'ملف Word غير متاح.':'Fichier Word indisponible.');return}
+ const name=(file.name||'document.docx').replace(/[\\/:*?"<>|]/g,'_');
+ const mime=file.mime||(name.toLowerCase().endsWith('.doc')?'application/msword':'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+ try{
+  const data=isMediaRef(file.data)?await resolveMediaSource(file.data):file.data;
+  if(typeof data!=='string'||!/^data:application\/(?:msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document)[;,]/i.test(data))throw new Error('Invalid or missing Word data');
+  const comma=data.indexOf(',');if(comma<0)throw new Error('Invalid Word data URL');
+  const base64=data.slice(comma+1);
+  const isNative=!!(window.Capacitor&&typeof window.Capacitor.isNativePlatform==='function'&&window.Capacitor.isNativePlatform());
+  if(isNative){
+   const bridge=await import('./printer-bridge.js');
+   if(typeof bridge.saveBase64File!=='function')throw new Error('Android file bridge unavailable');
+   await bridge.saveBase64File(base64,name,mime);
+   toast(currentLang==='ar'?'تم تحميل ملف Word.':currentLang==='en'?'Word file downloaded.':'Fichier Word téléchargé.');return;
+  }
+  const blob=await (await fetch(data)).blob(),url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download=name;a.target='_blank';document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),120000);
+ }catch(error){
+  console.error('[BÂTI PILOT] Word attachment download failed:',error);
+  toast(currentLang==='ar'?'تعذر تحميل ملف Word. أعد إدخاله ثم احفظ PV.':'Impossible de télécharger le fichier Word. Ajoutez-le à nouveau puis enregistrez le PV.');
+ }
+}
+
 function openCoordMeetingEditor(id=null){
  const p=activeProject(),key=activeTab;if(!p)return;const d=coordData(p,key),old=id?d.meetings.find(x=>x.id===id):null;
- const m=old?JSON.parse(JSON.stringify(old)):{id:uid('meet_'),date:pvLocalDate(),time:pvLocalTime(),number:'',members:'',points:'',photos:[],pdfs:[]};
- m.photos=Array.isArray(m.photos)?m.photos:[];m.pdfs=Array.isArray(m.pdfs)?m.pdfs:[];
- openModal(old?'Modifier PV de réunion':'Ajouter un PV de réunion',`<div class="form-grid"><div class="field"><label>Date du PV</label><input id="meetDate" type="date" value="${coordEsc(m.date)}"></div><div class="field"><label>Heure</label><input id="meetTime" type="time" value="${coordEsc(m.time)}"></div><div class="field"><label>Numéro du PV</label><input id="meetNumber" value="${coordEsc(m.number)}"></div><div class="field full"><label>Les membres présents</label><textarea id="meetMembers" rows="3">${coordEsc(m.members)}</textarea></div><div class="field full"><label>Points et décisions abordés</label><textarea id="meetPoints" rows="7">${coordEsc(m.points)}</textarea></div><div class="field full"><label>Photos (ajouter ou supprimer)</label><input id="meetPhotoInput" type="file" accept="image/*" multiple><div id="meetPhotoPreview" class="coord-photo-row"></div></div><div class="field full"><label>Fichiers PDF (ajouter, télécharger ou supprimer)</label><input id="meetPdfInput" type="file" accept="application/pdf,.pdf" multiple><div id="meetPdfPreview"></div></div></div><div class="form-actions"><button class="primary" id="meetSave">Enregistrer</button><button class="secondary" id="meetCancel">Annuler</button></div>`);
+ const m=old?JSON.parse(JSON.stringify(old)):{id:uid('meet_'),date:pvLocalDate(),time:pvLocalTime(),number:'',members:'',points:'',photos:[],pdfs:[],wordFiles:[]};
+ m.photos=Array.isArray(m.photos)?m.photos:[];m.pdfs=Array.isArray(m.pdfs)?m.pdfs:[];m.wordFiles=Array.isArray(m.wordFiles)?m.wordFiles:[];
+ openModal(old?'Modifier PV de réunion':'Ajouter un PV de réunion',`<div class="form-grid"><div class="field"><label>Date du PV</label><input id="meetDate" type="date" value="${coordEsc(m.date)}"></div><div class="field"><label>Heure</label><input id="meetTime" type="time" value="${coordEsc(m.time)}"></div><div class="field"><label>Numéro du PV</label><input id="meetNumber" value="${coordEsc(m.number)}"></div><div class="field full"><label>Les membres présents</label><textarea id="meetMembers" rows="3">${coordEsc(m.members)}</textarea></div><div class="field full"><label>Points et décisions abordés</label><textarea id="meetPoints" rows="7">${coordEsc(m.points)}</textarea></div><div class="field full"><label>Photos (ajouter ou supprimer)</label><input id="meetPhotoInput" type="file" accept="image/*" multiple><div id="meetPhotoPreview" class="coord-photo-row"></div></div><div class="field full"><label>Fichiers PDF (ajouter, télécharger ou supprimer)</label><input id="meetPdfInput" type="file" accept="application/pdf,.pdf" multiple><div id="meetPdfPreview"></div></div><div class="field full"><label>Fichiers Word (DOC, DOCX — ajouter, télécharger ou supprimer)</label><input id="meetWordInput" type="file" accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" multiple><div id="meetWordPreview"></div></div></div><div class="form-actions"><button class="primary" id="meetSave">Enregistrer</button><button class="secondary" id="meetCancel">Annuler</button></div>`);
  const photoPreview=()=>{$('meetPhotoPreview').innerHTML=m.photos.map((src,i)=>`<div class="coord-photo-item"><button type="button" class="coord-photo-open" data-meet-photo-view="${i}">📷</button><button type="button" class="danger small" data-meet-photo-remove="${i}">Supprimer</button></div>`).join('')};
  const pdfPreview=()=>{$('meetPdfPreview').innerHTML=m.pdfs.map((f,i)=>`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0"><button type="button" class="secondary small" data-meet-pdf-open="${i}">📄 ${coordEsc(f.name)}</button><button type="button" class="danger small" data-meet-pdf-remove="${i}">Supprimer</button></div>`).join('')};
- photoPreview();pdfPreview();
+ const wordPreview=()=>{$('meetWordPreview').innerHTML=m.wordFiles.map((f,i)=>`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0"><button type="button" class="secondary small" data-meet-word-open="${i}">📝 ${coordEsc(f.name)}</button><button type="button" class="danger small" data-meet-word-remove="${i}">Supprimer</button></div>`).join('')};
+ photoPreview();pdfPreview();wordPreview();
  $('meetPhotoInput').onchange=async e=>{for(const f of [...e.target.files])try{m.photos.push(await compressImage(f,1000,.78))}catch(err){console.error(err)}photoPreview();e.target.value=''};
  $('meetPdfInput').onchange=async e=>{
   const files=[...e.target.files];let added=0;
@@ -3152,6 +3178,27 @@ function openCoordMeetingEditor(id=null){
  };
  $('meetPhotoPreview').onclick=e=>{const del=e.target.closest('[data-meet-photo-remove]');if(del){m.photos.splice(Number(del.dataset.meetPhotoRemove),1);photoPreview();return}const view=e.target.closest('[data-meet-photo-view]');if(view)openMediaLightbox(m.photos[Number(view.dataset.meetPhotoView)],{downloadName:'photo.jpg'})};
  $('meetPdfPreview').onclick=e=>{const open=e.target.closest('[data-meet-pdf-open]');if(open){openAttachedPdf(m.pdfs[Number(open.dataset.meetPdfOpen)]);return}const del=e.target.closest('[data-meet-pdf-remove]');if(del){m.pdfs.splice(Number(del.dataset.meetPdfRemove),1);pdfPreview()}};
+ $('meetWordInput').onchange=async e=>{
+  const files=[...e.target.files];let added=0;
+  for(const f of files){
+   const ext=(f.name.match(/\.([^.]+)$/)||[])[1]?.toLowerCase();
+   if(!['doc','docx'].includes(ext)){toast(currentLang==='ar'?'يرجى اختيار ملف Word بصيغة DOC أو DOCX.':'Sélectionnez un fichier Word DOC ou DOCX.');continue}
+   if(f.size===0||f.size>30*1024*1024){toast(currentLang==='ar'?'حجم ملف Word غير صالح أو أكبر من 30 MB.':'Fichier Word invalide ou supérieur à 30 MB.');continue}
+   try{
+    const head=new Uint8Array(await f.slice(0,8).arrayBuffer());
+    const isDocx=ext==='docx'&&head[0]===80&&head[1]===75&&head[2]===3&&head[3]===4;
+    const isDoc=ext==='doc'&&head[0]===208&&head[1]===207&&head[2]===17&&head[3]===224;
+    if(!isDocx&&!isDoc)throw new Error('Invalid Word file signature');
+    const mime=isDocx?'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'application/msword';
+    const data=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result);r.onerror=()=>reject(r.error||new Error('File read failed'));r.readAsDataURL(f.slice(0,f.size,mime))});
+    if(typeof data!=='string'||!data.startsWith('data:'))throw new Error('Could not encode Word file');
+    m.wordFiles.push({name:f.name,data,mime});added++;
+   }catch(err){console.error('[BÂTI PILOT] Word import failed:',err);toast(currentLang==='ar'?'تعذرت قراءة الملف. تحقق من أنه ملف Word صالح.':'Impossible de lire le fichier Word. Vérifiez son format.')}
+  }
+  wordPreview();e.target.value='';
+  if(added)toast(currentLang==='ar'?'تمت إضافة '+added+' ملف Word. اضغط «Enregistrer» لحفظها داخل التطبيق.':added+' fichier(s) Word ajouté(s). Appuyez sur Enregistrer pour les conserver dans l’application.');
+ };
+ $('meetWordPreview').onclick=e=>{const open=e.target.closest('[data-meet-word-open]');if(open){openAttachedWord(m.wordFiles[Number(open.dataset.meetWordOpen)]);return}const del=e.target.closest('[data-meet-word-remove]');if(del){m.wordFiles.splice(Number(del.dataset.meetWordRemove),1);wordPreview()}};
  $('meetCancel').onclick=closeModal;
  $('meetSave').onclick=async()=>{m.date=$('meetDate').value;m.time=$('meetTime').value;m.number=$('meetNumber').value.trim();m.members=$('meetMembers').value.trim();m.points=$('meetPoints').value.trim();if(!m.date||!m.time||!m.number){toast('Veuillez saisir la date, l’heure et le numéro du PV.');return}const i=d.meetings.findIndex(x=>x.id===m.id);if(i>=0)d.meetings[i]=m;else d.meetings.push(m);try{p.updatedAt=new Date().toISOString();await put(p);await loadProjects();closeModal();renderCoordPage();toast('PV de réunion enregistré.')}catch(err){console.error(err);toast(t('dbSaveErr'))}};
 }
@@ -3173,7 +3220,9 @@ $('coordItems').addEventListener('click',async e=>{
 });
 $('coordMeetings').addEventListener('click',async e=>{
  const card=e.target.closest('[data-coord-meeting]');if(!card)return;const p=activeProject(),d=coordData(p,activeTab),m=d.meetings.find(x=>x.id===card.dataset.coordMeeting);if(!m)return;
- const pdfButton=e.target.closest('[data-meeting-pdf-open]');if(pdfButton){openAttachedPdf((m.pdfs||[])[Number(pdfButton.dataset.meetingPdfOpen)]);return}const b=e.target.closest('[data-meeting-action]');if(!b)return;const a=b.dataset.meetingAction;
+ const pdfButton=e.target.closest('[data-meeting-pdf-open]');if(pdfButton){openAttachedPdf((m.pdfs||[])[Number(pdfButton.dataset.meetingPdfOpen)]);return}
+ const wordButton=e.target.closest('[data-meeting-word-open]');if(wordButton){openAttachedWord((m.wordFiles||[])[Number(wordButton.dataset.meetingWordOpen)]);return}
+ const b=e.target.closest('[data-meeting-action]');if(!b)return;const a=b.dataset.meetingAction;
  if(a==='details')card.querySelector('[data-meeting-details]').classList.toggle('hidden');
  if(a==='edit')openCoordMeetingEditor(m.id);
  if(a==='print')printCoordMeeting(m);
