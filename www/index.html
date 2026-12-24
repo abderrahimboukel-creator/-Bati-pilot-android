@@ -479,6 +479,12 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}
 .project-thumb .project-image-trigger{width:100%;height:100%;border:0;border-radius:0;background:transparent;color:inherit}
 
 .progress-history{margin-top:10px;border-top:1px solid var(--line);padding-top:9px}.progress-history-title{font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px}.progress-history-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;margin-top:5px;border:1px solid var(--line);border-radius:9px;background:var(--white)}.progress-history-item>span:first-child{display:flex;align-items:center;gap:12px}.progress-history-item small{color:var(--muted);font-size:12px}.progress-history-actions{display:flex;gap:5px}.progress-history-empty{font-size:12px;color:var(--muted);padding:7px 2px}.progress-history-actions button{padding:4px 8px}
+
+.rp-multi{display:flex;flex-direction:column;gap:7px;max-height:210px;overflow-y:auto;padding:10px;border:1px solid var(--border,#d7dce3);border-radius:10px;background:var(--card,#fff);min-height:46px}
+.rp-multi>label{display:flex;align-items:center;gap:9px;margin:0;padding:4px 2px;font-size:14px;font-weight:500;line-height:1.35;cursor:pointer}
+.rp-multi>label input{flex:0 0 auto;width:18px;height:18px;margin:0;accent-color:#2563eb}
+.rp-multi>.rp-all{font-weight:700;padding-bottom:8px;border-bottom:1px solid var(--border,#d7dce3)}
+.rp-multi .rp-empty{font-size:13px;opacity:.65;padding:4px}
 </style>
 </head>
 <body>
@@ -611,10 +617,10 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}
       <div class="field"><label data-report-i18n="period">Période</label><select id="rpPeriod"><option value="all">Depuis le début du projet</option><option value="week">Cette semaine</option><option value="month">Ce mois</option><option value="custom">Période personnalisée</option></select></div>
       <div class="field"><label data-report-i18n="start">Date début</label><input id="rpStart" type="date" disabled></div>
       <div class="field"><label data-report-i18n="end">Date fin</label><input id="rpEnd" type="date" disabled></div>
-      <div class="field"><label data-report-i18n="bloc">Bloc</label><select id="rpBloc"><option value="">Tous</option></select></div>
-      <div class="field"><label data-report-i18n="floor">Étage</label><select id="rpFloor"><option value="">Tous</option></select></div>
-      <div class="field"><label data-report-i18n="facade">Façade</label><select id="rpFacade"><option value="">Toutes</option></select></div>
-      <div class="field"><label data-report-i18n="trade">Métier</label><select id="rpTrade"><option value="">Tous</option></select></div>
+      <div class="field"><label data-report-i18n="bloc">Bloc</label><div class="rp-multi" id="rpBloc"></div></div>
+      <div class="field"><label data-report-i18n="floor">Étage</label><div class="rp-multi" id="rpFloor"></div></div>
+      <div class="field"><label data-report-i18n="facade">Façade</label><div class="rp-multi" id="rpFacade"></div></div>
+      <div class="field"><label data-report-i18n="trade">Métier</label><div class="rp-multi" id="rpTrade"></div></div>
      </div>
      <h3 class="section-title" data-report-i18n="sections">Sections à inclure dans le rapport</h3>
      <div class="report-actions"><button type="button" class="secondary small" id="rpSelectAll" data-report-i18n="selectAll">Tout sélectionner</button></div>
@@ -3233,43 +3239,78 @@ $('coordMeetings').addEventListener('click',async e=>{
 /* ================= RAPPORT GLOBAL DU PROJET =================
    Lecture seule : aucune écriture dans le projet / IndexedDB. */
 function reportOptionsForProject(p){
+ // Build report filters from the project's canonical structure, with legacy-array fallbacks.
+ syncProjectArraysFromBlocs(p);
  ensureProjectEntityIds(p);
- const details=p.blocDetails||[],blocks=details.map(b=>({value:b.blocId,label:blocDisplayLabel(p,b)}));
- const floors=details.flatMap(b=>(b.floors||[]).map((name,i)=>({value:b.floorIds[i],label:`${blocDisplayLabel(p,b)} — ${name}`})));
- const facades=details.flatMap(b=>(b.facades||[]).map((name,i)=>({value:b.facadeIds[i],label:`${blocDisplayLabel(p,b)} — ${name}`})));
- const tradeMap=new Map();
- (p.checklist||[]).forEach(cp=>{if(cp.metier){const type=cp.metierType||'building',value=cp.metierId||type+'::'+cp.metier;if(!tradeMap.has(value))tradeMap.set(value,{value,label:cp.metier+' · '+(type==='facade'?rt('facade'):rt('building'))+' · '+(cp.bloc||'Monobloc')})}});
- return {blocks,floors,facades,trades:[...tradeMap.values()]};
+ const details=Array.isArray(p.blocDetails)?p.blocDetails:[];
+ const blocks=details.map(d=>({value:d.blocId,label:blocDisplayLabel(p,d)}));
+ const floors=details.flatMap(d=>(d.floors||[]).map((name,i)=>({value:d.floorIds[i],label:`${blocDisplayLabel(p,d)} — ${name}`,blocId:d.blocId,name,type:'floor'})));
+ const facades=details.flatMap(d=>(d.facades||[]).map((name,i)=>({value:d.facadeIds[i],label:`${blocDisplayLabel(p,d)} — ${name}`,blocId:d.blocId,name,type:'facade'})));
+ const trades=[];
+ details.forEach(d=>{
+  [['building','buildingTrades','buildingTradeIds','buildingTradesByLocation','buildingTradeIdsByLocation','floors','floorIds'],
+   ['facade','facadeTrades','facadeTradeIds','facadeTradesByLocation','facadeTradeIdsByLocation','facades','facadeIds']].forEach(([type,nk,ik,mk,mik,lk,lik])=>{
+    const names=d[nk]||[],ids=d[ik]||[],locNames=d[lk]||[],locIds=d[lik]||[],byLoc=d[mk]||{},byLocIds=d[mik]||{};
+    const scoped=Object.keys(byLoc).flatMap(locId=>(byLoc[locId]||[]).map((name,i)=>({name,id:(byLocIds[locId]||[])[i],locationId:locId})));
+    const source=scoped.length?scoped:names.map((name,i)=>({name,id:ids[i],locationId:null}));
+    source.forEach(t=>{
+     const locIndex=t.locationId?locIds.indexOf(t.locationId):-1;
+     const locName=locIndex>=0?locNames[locIndex]:'';
+     const value=t.id||`${d.blocId}::${type}::${t.name}::${t.locationId||''}`;
+     if(!trades.some(x=>x.value===value))trades.push({value,label:`${t.name} · ${type==='facade'?rt('facade'):rt('building')} · ${blocDisplayLabel(p,d)}${locName?' · '+locName:''}`,blocId:d.blocId,type,name:t.name,locationId:t.locationId||null});
+    });
+   });
+ });
+ // Include checklist métiers that exist in older projects but are not yet in the scoped arrays.
+ (p.checklist||[]).forEach(cp=>{
+  if(!cp.metier)return;
+  const type=cp.metierType==='facade'?'facade':'building';
+  const value=cp.metierId||`${cp.blocId||cp.bloc||'legacy'}::${type}::${cp.metier}::${cp.locationId||''}`;
+  if(!trades.some(t=>t.value===value))trades.push({value,label:`${cp.metier} · ${type==='facade'?rt('facade'):rt('building')} · ${cp.bloc||'Monobloc'}${cp.location?' · '+cp.location:''}`,blocId:cp.blocId||null,type,name:cp.metier,locationId:cp.locationId||null});
+ });
+ return {blocks,floors,facades,trades};
 }
-
-function reportFillSelect(id,values,first,allValue=null,allLabel=''){
- const el=$(id),old=el.value;
- el.innerHTML=`<option value="">${pvEsc(first)}</option>`+values.map(v=>{const value=typeof v==='object'?v.value:v,label=typeof v==='object'?v.label:v;return `<option value="${pvEsc(value)}">${pvEsc(label)}</option>`}).join('');
- if(allValue)el.insertAdjacentHTML('beforeend',`<option value="${allValue}">${pvEsc(allLabel)}</option>`);
- if(values.some(v=>(typeof v==='object'?v.value:v)===old)||old===allValue)el.value=old;
+function reportMultiValues(id){
+ const el=$(id);return el?[...el.querySelectorAll('input[type="checkbox"]:checked:not([data-rp-all])')].map(x=>x.value).filter(Boolean):[];
+}
+function reportFillMulti(id,values,allLabel,selected=[]){
+ const el=$(id);if(!el)return;
+ const valid=values.map(v=>String(typeof v==='object'?v.value:v));
+ const keep=selected.filter(v=>valid.includes(String(v)));
+ el.innerHTML=`<label class="rp-all"><input type="checkbox" data-rp-all ${values.length>0&&keep.length===values.length?'checked':''}> <span>${pvEsc(allLabel)}</span></label>`+
+ (values.length?values.map(v=>{const value=String(typeof v==='object'?v.value:v),label=typeof v==='object'?v.label:v;return `<label><input type="checkbox" value="${pvEsc(value)}" ${keep.includes(value)?'checked':''}><span>${pvEsc(label)}</span></label>`}).join(''):`<div class="rp-empty">${pvEsc(rt('empty'))}</div>`);
+ const all=el.querySelector('[data-rp-all]');
+ all.onchange=e=>{el.querySelectorAll('input[type="checkbox"]:not([data-rp-all])').forEach(x=>x.checked=e.target.checked);el.dispatchEvent(new Event('change'))};
+ el.querySelectorAll('input[type="checkbox"]:not([data-rp-all])').forEach(x=>x.onchange=()=>{const boxes=[...el.querySelectorAll('input[type="checkbox"]:not([data-rp-all])')];all.checked=boxes.length>0&&boxes.every(y=>y.checked);el.dispatchEvent(new Event('change'))});
 }
 function reportRefreshDependent(){
  const p=activeProject();if(!p)return;
- const bloc=$('rpBloc').value,detail=(p.blocDetails||[]).find(x=>x.blocId===bloc),opts=reportOptionsForProject(p);
- const floors=detail?(detail.floors||[]).map((name,i)=>({value:detail.floorIds[i],label:name})):opts.floors;
- const facades=detail?(detail.facades||[]).map((name,i)=>({value:detail.facadeIds[i],label:name})):opts.facades;
- const keepFloor=$('rpFloor').value,keepFacade=$('rpFacade').value;
- reportFillSelect('rpFloor',floors,'—','__ALL_FLOORS__',rt('allFloors'));
- reportFillSelect('rpFacade',facades,'—','__ALL_FACADES__',rt('allFacades'));
- if(floors.some(x=>x.value===keepFloor)||keepFloor==='__ALL_FLOORS__')$('rpFloor').value=keepFloor;
- if(facades.some(x=>x.value===keepFacade)||keepFacade==='__ALL_FACADES__')$('rpFacade').value=keepFacade;
+ const opts=reportOptionsForProject(p),selectedBlocks=reportMultiValues('rpBloc');
+ const oldFloors=reportMultiValues('rpFloor'),oldFacades=reportMultiValues('rpFacade'),oldTrades=reportMultiValues('rpTrade');
+ const blockAllowed=d=>!selectedBlocks.length||selectedBlocks.includes(d.blocId);
+ const floors=opts.floors.filter(x=>blockAllowed({blocId:x.blocId}));
+ const facades=opts.facades.filter(x=>blockAllowed({blocId:x.blocId}));
+ reportFillMulti('rpFloor',floors,rt('allFloors'),oldFloors);
+ reportFillMulti('rpFacade',facades,rt('allFacades'),oldFacades);
+ const selectedLocations=[...reportMultiValues('rpFloor'),...reportMultiValues('rpFacade')];
+ const selectedLocationSet=new Set(selectedLocations);
+ const selectedBlocSet=new Set(selectedBlocks);
+ const trades=opts.trades.filter(t=>
+  (!selectedBlocks.length||selectedBlocSet.has(t.blocId))&&
+  (!selectedLocations.length||(t.locationId?selectedLocationSet.has(t.locationId):true))
+ );
+ reportFillMulti('rpTrade',trades,rt('allTrades'),oldTrades);
 }
-
 function reportInitUI(){
  const p=activeProject();if(!p)return;
  const opts=reportOptionsForProject(p);
- reportFillSelect('rpBloc',opts.blocks,rt('allItems'));
- reportFillSelect('rpFloor',opts.floors,'—','__ALL_FLOORS__',rt('allFloors'));
- reportFillSelect('rpFacade',opts.facades,'—','__ALL_FACADES__',rt('allFacades'));
- reportFillSelect('rpTrade',opts.trades,rt('allTrades'));
+ reportFillMulti('rpBloc',opts.blocks,rt('allItems'));
+ reportFillMulti('rpFloor',opts.floors,rt('allFloors'));
+ reportFillMulti('rpFacade',opts.facades,rt('allFacades'));
+ reportFillMulti('rpTrade',opts.trades,rt('allTrades'));
  $('rpSections').innerHTML=REPORT_SECTIONS.map(k=>`<label class="report-check"><input type="checkbox" data-report-section="${k}" checked><span>${rt(k)}</span></label>`).join('');
  $('rpPeriod').onchange=()=>{const custom=$('rpPeriod').value==='custom';$('rpStart').disabled=!custom;$('rpEnd').disabled=!custom};
- $('rpBloc').onchange=reportRefreshDependent;
+ ['rpBloc','rpFloor','rpFacade'].forEach(id=>$(id).addEventListener('change',reportRefreshDependent));
  $('rpSelectAll').onclick=()=>{const boxes=[...document.querySelectorAll('[data-report-section]')],all=boxes.every(x=>x.checked);boxes.forEach(x=>x.checked=!all);$('rpSelectAll').textContent=all?rt('selectAll'):rt('deselectAll')};
  $('rpGenerate').onclick=generateGlobalReport;
  $('rpExport').onclick=()=>printGlobalReport();
@@ -3277,6 +3318,9 @@ function reportInitUI(){
  $('rpPendingOnly').onchange=()=>{};
  $('rpExport').disabled=true;$('rpPrint').disabled=true;
  $('rpSelectAll').textContent=rt('deselectAll');
+}
+function reportSelectedFilters(){
+ return {bloc:reportMultiValues('rpBloc'),floor:reportMultiValues('rpFloor'),facade:reportMultiValues('rpFacade'),trade:reportMultiValues('rpTrade')};
 }
 function reportDateRange(){
  const mode=$('rpPeriod').value,now=new Date(),iso=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
@@ -3291,41 +3335,37 @@ function reportInPeriod(date,range){
  return (!range.start||d>=range.start)&&(!range.end||d<=range.end);
 }
 function reportSelectedFilters(){
- return {bloc:$('rpBloc').value,floor:$('rpFloor').value,facade:$('rpFacade').value,trade:$('rpTrade').value};
+ return {bloc:reportMultiValues('rpBloc'),floor:reportMultiValues('rpFloor'),facade:reportMultiValues('rpFacade'),trade:reportMultiValues('rpTrade')};
 }
 function reportTradeMatch(x,selected){
  if(!selected)return true;
- const p=activeProject(),details=p?.blocDetails||[];
- for(const d of details){
-  for(const [type,names,ids] of [['building',d.buildingTrades||[],d.buildingTradeIds||[]],['facade',d.facadeTrades||[],d.facadeTradeIds||[]]]){
-   const i=ids.indexOf(selected);
-   if(i>=0)return x.metierId?x.metierId===selected:((x.metierType||'building')===type&&(x.metier||x.trade||'')===names[i]);
-  }
- }
- const parts=String(selected).split('::'),type=parts.shift(),name=parts.join('::');
- return (x.metierType||'building')===type&&(x.metier||x.trade||'')===name;
+ const p=activeProject(),opts=reportOptionsForProject(p),trade=opts.trades.find(t=>t.value===selected);
+ if(!trade)return false;
+ const detail=trade.blocId?(p.blocDetails||[]).find(d=>d.blocId===trade.blocId):null;
+ const sameType=(x.metierType||'building')===trade.type;
+ const sameName=String(x.metier||x.trade||'')===String(trade.name);
+ const sameBloc=trade.blocId?(x.blocId?x.blocId===trade.blocId:String(x.bloc||'')===String(detail?.name||'')):true;
+ const sameLocation=trade.locationId?(x.locationId?x.locationId===trade.locationId:String(x.location||'')===String((trade.type==='facade'?detail?.facades:detail?.floors)?.[(trade.type==='facade'?detail?.facadeIds:detail?.floorIds)?.indexOf(trade.locationId)]||'')):true;
+ return sameType&&sameName&&sameBloc&&sameLocation;
 }
 function reportLocationMatch(x,f){
- const p=activeProject(),details=p?.blocDetails||[],bloc=x.bloc||x.block||'',loc=x.location||x.etage||x.floor||'',kind=x.locationType||x.locType||x.metierType||'';
- const selectedBloc=details.find(d=>d.blocId===f.bloc),selectedFloor=details.flatMap(d=>(d.floors||[]).map((n,i)=>({id:d.floorIds[i],name:n}))).find(v=>v.id===f.floor),selectedFacade=details.flatMap(d=>(d.facades||[]).map((n,i)=>({id:d.facadeIds[i],name:n}))).find(v=>v.id===f.facade);
- if(f.bloc&&(x.blocId?x.blocId!==f.bloc:bloc!==(selectedBloc?.name||f.bloc)))return false;
- if(f.floor||f.facade){
-  const floorMatch=f.floor==='__ALL_FLOORS__'?kind!=='facade':(!!f.floor&&(x.locationId?x.locationId===f.floor:loc===(selectedFloor?.name||f.floor))&&kind!=='facade');
-  const facadeMatch=f.facade==='__ALL_FACADES__'?kind==='facade':(!!f.facade&&(x.locationId?x.locationId===f.facade:loc===(selectedFacade?.name||f.facade))&&(kind==='facade'||kind===''));
+ const p=activeProject(),details=p?.blocDetails||[];
+ const blocks=f.bloc||[],floors=f.floor||[],facades=f.facade||[],trades=f.trade||[];
+ const detail=x.blocId?details.find(d=>d.blocId===x.blocId):details.find(d=>x.bloc?String(d.name)===String(x.bloc):d.isMonobloc);
+ const blocId=detail?.blocId||x.blocId||'';
+ if(blocks.length&&!blocks.includes(blocId))return false;
+ if(floors.length||facades.length){
+  const locId=x.locationId||'';
+  const floorMatch=(x.metierType||'building')!=='facade'&&floors.includes(locId);
+  const facadeMatch=(x.metierType||'building')==='facade'&&facades.includes(locId);
   if(!floorMatch&&!facadeMatch)return false;
  }
- if(f.trade&&!reportTradeMatch(x,f.trade))return false;
+ if(trades.length&&!trades.some(id=>reportTradeMatch(x,id)))return false;
  return true;
 }
 function reportCollect(p,range,f){
  const checklist=(p.checklist||[]).filter(cp=>{
-  if(f.bloc&&(cp.blocId?cp.blocId!==f.bloc:cp.bloc!==f.bloc))return false;
-  if(f.floor||f.facade){
-    const floorMatch=f.floor==='__ALL_FLOORS__'?cp.metierType!=='facade':(!!f.floor&&(cp.locationId?cp.locationId===f.floor:cp.location===f.floor)&&cp.metierType!=='facade');
-    const facadeMatch=f.facade==='__ALL_FACADES__'?cp.metierType==='facade':(!!f.facade&&(cp.locationId?cp.locationId===f.facade:cp.location===f.facade)&&cp.metierType==='facade');
-    if(!floorMatch&&!facadeMatch)return false;
-   }
-  if(f.trade&&!reportTradeMatch(cp,f.trade))return false;
+  if(!reportLocationMatch(cp,f))return false;
   const visits=Array.isArray(cp.visits)?cp.visits:(cp.visit?[cp.visit]:[]);
   return !range.start&&!range.end || visits.some(v=>reportInPeriod(v.date,range));
  });
@@ -3335,7 +3375,7 @@ function reportCollect(p,range,f){
  });
  const pv=(p.pvReports||[]).filter(v=>reportInPeriod(v.date,range)).filter(v=>{
   const rows=[...(v.workforce||[]),...(v.workTracking||[]),...(v.betRemarks||[])];
-  return !f.bloc&&!f.floor&&!f.facade&&!f.trade || rows.some(x=>reportLocationMatch(x,f)) || (!rows.length&&!f.bloc&&!f.floor&&!f.facade&&!f.trade);
+  return !(f.bloc||[]).length&&!(f.floor||[]).length&&!(f.facade||[]).length&&!(f.trade||[]).length || rows.some(x=>reportLocationMatch(x,f)) || (!rows.length&&!(f.bloc||[]).length&&!(f.floor||[]).length&&!(f.facade||[]).length&&!(f.trade||[]).length);
  });
  const coord=p.coordinationData||{};
  const coordItems=key=>((coord[key]&&Array.isArray(coord[key].items))?coord[key].items:[]).filter(x=>reportInPeriod(x.date,range)).filter(x=>reportLocationMatch(x,f));
@@ -3347,8 +3387,8 @@ function reportCollect(p,range,f){
 }
 function reportProgress(p,range,f){
  // The report uses the same current métier/location progress as Courbes d’Avancement; the visit period does not filter manual progress.
- const groups=chartData(p,range).map(g=>({...g,points:g.points.filter(x=>(!f.bloc||(x.cp.blocId?x.cp.blocId===f.bloc:x.cp.bloc===f.bloc))&&reportLocationMatch(x.cp,f))}))
- .filter(g=>(!f.trade||(g.tradeId?g.tradeId===f.trade:g.type+'::'+g.name===f.trade))&&g.points.length)
+ const groups=chartData(p,range).map(g=>({...g,points:g.points.filter(x=>(!(f.bloc||[]).length||(f.bloc||[]).some(id=>x.cp.blocId?x.cp.blocId===id:x.cp.bloc===id))&&reportLocationMatch(x.cp,f))}))
+ .filter(g=>(!(f.trade||[]).length||(f.trade||[]).some(id=>g.tradeId?g.tradeId===id:g.type+'::'+g.name===id))&&g.points.length)
  .map(g=>({...g,pct:Math.round(g.points.reduce((a,x)=>a+x.pct,0)/g.points.length)}));
  const points=groups.flatMap(g=>g.points),overall=points.length?Math.round(points.reduce((a,x)=>a+x.pct,0)/points.length):null;
  const aggregate=(key,predicate=()=>true)=>{const map=new Map();points.filter(x=>predicate(x.cp)).forEach(x=>{const cp=x.cp,bloc=cp.bloc||'Monobloc',v=cp[key]||'—',identity=key==='location'?`${cp.blocId||bloc}::${cp.locationId||v}`:String(v);if(!map.has(identity))map.set(identity,{name:key==='location'?`${blocDisplayLabel(p,(p.blocDetails||[]).find(d=>d.blocId===cp.blocId)||{})} — ${v}`:key==='bloc'?blocDisplayLabel(p,(p.blocDetails||[]).find(d=>d.blocId===cp.blocId)||{}):v,values:[]});map.get(identity).values.push(x.pct)});return [...map.values()].map(g=>({name:g.name,pct:Math.round(g.values.reduce((a,b)=>a+b,0)/g.values.length)}))};
@@ -3405,7 +3445,7 @@ async function generateGlobalReport(){
   data.rec=data.rec.filter(x=>x.status==='pending');data.etp=data.etp.filter(x=>x.status==='pending');data.bet=data.bet.filter(x=>x.status==='pending');
   data.pv=data.pv.filter(v=>(v.betRemarks||[]).some(x=>String(x.action||'').trim()));
  }
- const filterLabel=[f.bloc&&`${rt('bloc')}: ${f.bloc}`,f.floor&&`${rt('floor')}: ${f.floor==='__ALL_FLOORS__'?rt('allFloors'):f.floor}`,f.facade&&`${rt('facade')}: ${f.facade==='__ALL_FACADES__'?rt('allFacades'):f.facade}`,f.trade&&`${rt('trade')}: ${f.trade}`].filter(Boolean).join(' · ');
+ const filterLabel=[...(f.bloc||[]).length?[`${rt('bloc')}: ${(f.bloc||[]).join(', ')}`]:[],...(f.floor||[]).length?[`${rt('floor')}: ${(f.floor||[]).join(', ')}`]:[],...(f.facade||[]).length?[`${rt('facade')}: ${(f.facade||[]).join(', ')}`]:[],...(f.trade||[]).length?[`${rt('trade')}: ${(f.trade||[]).join(', ')}`]:[]].join(' · ');
  let html=`<article class="report-document" dir="${I18N[currentLang].dir}" lang="${currentLang}" data-report-document>
  <header class="report-cover"><div style="font-size:12px;font-weight:800;color:#1d5fa8;letter-spacing:2px">BÂTI PILOT</div><h1>${rt('cover')}</h1><h2 style="border:0;margin:5px 0">${reportEsc(p.name||'—')}</h2>${includePhotos&&p.image?(isMediaRef(p.image)?reportMediaCache.get(p.image):p.image)?`<img src="${isMediaRef(p.image)?reportMediaCache.get(p.image):p.image}" alt="Project image">`:'' :''}<div class="report-meta-grid">
  ${[[rt('owner'),p.owner],[rt('company'),p.company],[rt('follow'),p.followEngineer],[rt('study'),p.studyEngineer],[rt('periodLabel'),dateLabel],[rt('created'),dateNow]].filter(x=>x[1]).map(x=>`<div class="report-meta"><b>${reportEsc(x[0])}</b><div>${reportEsc(x[1])}</div></div>`).join('')}
@@ -3436,8 +3476,8 @@ async function generateGlobalReport(){
  }
  if(show('pv')){
   const list=data.pv.map(v=>`<section class="report-section"><h3>PV — ${reportEsc(v.date||'—')} · ${reportEsc(v.time||'—')}</h3>
-  ${compact?`<p>${rt('workers')}: ${(v.workforce||[]).filter(x=>!f.trade||x.metier===f.trade).reduce((a,x)=>a+(Number(x.count)||0),0)} · ${rt('work')}: ${(v.workTracking||[]).filter(x=>reportLocationMatch(x,f)).length} · ${rt('remarks')}: ${(v.betRemarks||[]).filter(x=>reportLocationMatch(x,f)).length}</p>`:`
-  ${reportTable([rt('trade'),rt('workers')],(v.workforce||[]).filter(x=>!f.trade||x.metier===f.trade).map(x=>`<tr><td>${reportEsc(x.metier||'—')}</td><td>${Number(x.count)||0}</td></tr>`))}
+  ${compact?`<p>${rt('workers')}: ${(v.workforce||[]).filter(x=>!(f.trade||[]).length||(f.trade||[]).includes(x.metier)).reduce((a,x)=>a+(Number(x.count)||0),0)} · ${rt('work')}: ${(v.workTracking||[]).filter(x=>reportLocationMatch(x,f)).length} · ${rt('remarks')}: ${(v.betRemarks||[]).filter(x=>reportLocationMatch(x,f)).length}</p>`:`
+  ${reportTable([rt('trade'),rt('workers')],(v.workforce||[]).filter(x=>!(f.trade||[]).length||(f.trade||[]).includes(x.metier)).map(x=>`<tr><td>${reportEsc(x.metier||'—')}</td><td>${Number(x.count)||0}</td></tr>`))}
   ${reportTable([rt('trade'),rt('location'),rt('status')],(v.workTracking||[]).filter(x=>reportLocationMatch(x,f)).map(x=>`<tr><td>${reportEsc(x.metier||'—')}</td><td>${reportEsc([x.bloc,x.location].filter(Boolean).join(' / '))}</td><td>${reportEsc(x.status||'—')}</td></tr>`))}
   ${reportTable([rt('trade'),rt('remarks'),rt('observation')],(v.betRemarks||[]).filter(x=>reportLocationMatch(x,f)).map(x=>`<tr><td>${reportEsc(x.metier||'—')}</td><td>${reportEsc(x.remark||'—')}</td><td>${reportEsc(x.action||'—')}</td></tr>`))}`}
   ${includePhotos&&!show('photosSec')?reportPhotos([{photos:v.photos}],true):''}</section>`).join('');
@@ -3742,7 +3782,7 @@ body.bp-login-gated>*:not(#bpCloudPanel):not(script):not(style){visibility:hidde
 #bpCloudPanel input{width:100%;padding:12px;margin:8px 0;border-radius:10px;border:1px solid #aaa;box-sizing:border-box;font-size:16px}#bpCloudPanel button{padding:11px 13px;margin:5px 3px;border-radius:10px;cursor:pointer;font-size:16px}
 #bpCloudStatus{font-size:13px;white-space:pre-wrap;margin-top:8px}
 body:not(.bp-login-gated) #bpCloudPanel{display:none!important;}#bpSyncActivity{position:sticky;top:0;left:0;right:0;width:100%;z-index:999998;background:#087b36;color:#fff;text-align:center;font:bold 12px system-ui;padding:5px 8px;box-sizing:border-box;box-shadow:0 2px 5px #0003;display:flex;align-items:center;justify-content:center;gap:8px;min-height:34px;}#bpSyncMessage{flex:1;min-width:0;text-align:center;overflow-wrap:anywhere}#bpLogoutBtn{display:none;flex:0 0 auto;border:1px solid #ffffff99;border-radius:7px;background:#fff;color:#075b2a;font-weight:800;padding:6px 10px;margin:0;cursor:pointer;font-size:12px}body:not(.bp-login-gated) #bpLogoutBtn{display:inline-flex;align-items:center;justify-content:center}#bpLogoutBtn:disabled{opacity:.65;cursor:wait}@media(max-width:480px){#bpSyncActivity{gap:5px;padding:5px}#bpLogoutBtn{font-size:11px;padding:6px 7px}}
-</style>
+.rp-multi{border:1px solid var(--border);border-radius:10px;background:var(--card);padding:8px;max-height:150px;overflow:auto;display:grid;gap:5px}.rp-multi label{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;cursor:pointer;margin:0}.rp-multi input{width:auto;accent-color:var(--yellow)}.rp-multi .rp-all{font-weight:700;border-bottom:1px solid var(--border);padding-bottom:6px;margin-bottom:2px}</style>
 <div id="bpSyncActivity"><span id="bpSyncMessage">BATI PILOT · بانتظار الاتصال</span><button type="button" id="bpLogoutBtn" title="تسجيل الخروج من الحساب">↪ تسجيل الخروج</button></div>
 <div id="bpCloudPanel"><b>BATI PILOT · Connexion</b><input id="bpCloudEmail" type="email" placeholder="Email"><input id="bpCloudPassword" type="password" placeholder="Mot de passe"><button id="bpCloudSignup">Créer compte</button><button id="bpCloudLogin">Connexion</button><div id="bpCloudStatus">Connexion cloud requise</div></div>
 <script>
