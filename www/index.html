@@ -587,7 +587,7 @@ html,body{width:100%;max-width:100%;overflow-x:hidden}
   <main id="chartsView" class="dashboard hidden">
    <div class="dash-title"><div><h2 data-chart-i18n="title">Courbes d’Avancement</h2><div class="muted" data-chart-i18n="subtitle">Analyse graphique des travaux</div></div><div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="muted">BÂTI PILOT</span><button class="primary small" id="exportChartsPdf">⇩ Exporter en PDF</button></div></div>
    <div class="chart-filter-grid">
-    <select id="chBloc" aria-label="Bloc"></select><select id="chLoc" aria-label="Étage / Façade"></select><select id="chMetier" aria-label="Métier"></select><select id="chType" aria-label="Type"></select><button class="secondary small" id="chReset">↺</button>
+    <select id="chType" aria-label="Type"></select><select id="chLoc" aria-label="Étage / Façade"></select><select id="chMetier" aria-label="Métier"></select><select id="chBloc" aria-label="Bloc" style="display:none"></select><button class="secondary small" id="chReset">↺</button>
    </div>
    <div class="chart-kpis">
     <div class="chart-kpi"><div class="k-label" data-chart-i18n="global">Avancement Global</div><div class="k-value" id="chGlobal">—</div><div class="bar"><span id="chGlobalBar"></span></div></div>
@@ -2048,24 +2048,31 @@ function chartData(p,dateRange=null,scopes=null){
 
 function chartFiltered(scopes=null){
  const p=activeProject();if(!p)return [];
- const b=$('chBloc').value,l=$('chLoc').value,m=$('chMetier').value,ty=$('chType').value;
- return chartData(p,null,scopes).map(g=>({...g,points:g.points.filter(x=>(!b||(x.cp.blocId||x.cp.bloc||'')===b)&&(!l||chartLocationKey(x.cp)===l))}))
-  .filter(g=>(!ty||g.type===ty)&&(!m||(g.tradeId?g.tradeId===m:g.type+'::'+g.name===m)))
+ const l=$('chLoc').value,m=$('chMetier').value,ty=$('chType').value;
+ return chartData(p,null,scopes)
+  .filter(g=>(!ty||g.type===ty)&&(!l||g.location===l)&&(!m||g.name===m))
   .map(g=>({...g,pct:g.points.length?Math.round(g.points.reduce((a,x)=>a+x.pct,0)/g.points.length):null}))
   .filter(g=>g.pct!==null);
 }
-
 function chartEsc(v){return safe(String(v??''))}
 function fillChartFilters(p){
  ensureProjectEntityIds(p);
- const set=(id,items,first)=>{const el=$(id),old=el.value;el.innerHTML=`<option value="">${first}</option>`+items.map(x=>`<option value="${chartEsc(x.value)}">${chartEsc(x.label)}</option>`).join('');if(items.some(o=>o.value===old))el.value=old};
- const details=p.blocDetails||[],scopes=getProjectTradeScopes(p,true);
- set('chBloc',details.map(d=>({value:d.blocId,label:blocDisplayLabel(p,d)})),ct('allBlocks'));
- const locs=new Map();scopes.forEach(scope=>{const cp=chartCpFromScope(scope),key=chartLocationKey(cp);if(!locs.has(key))locs.set(key,{value:key,label:[scope.bloc||'—',scope.type==='facade'?ct('facade'):ct('building'),scope.location||'—'].join(' | ')});});
- set('chLoc',[...locs.values()],ct('allLocs'));
- const tradeGroups=new Map();scopes.forEach(scope=>{const id=scope.tradeId||scope.type+'::'+scope.name;if(scope.name&&!tradeGroups.has(id))tradeGroups.set(id,{value:id,label:scope.name+' · '+(scope.type==='facade'?ct('facade'):ct('building'))+' · '+scope.bloc})});
- set('chMetier',[...tradeGroups.values()],ct('allTrades'));
- const ty=$('chType'),old=ty.value;ty.innerHTML=`<option value="">${ct('allTypes')}</option><option value="building">${ct('building')}</option><option value="facade">${ct('facade')}</option>`;ty.value=old;
+ const scopes=getProjectTradeScopes(p,true);
+ const set=(id,items,first)=>{const el=$(id),old=el.value;el.innerHTML=`<option value="">${first}</option>`+items.map(x=>`<option value="${chartEsc(x.value)}">${chartEsc(x.label)}</option>`).join('');if(items.some(o=>String(o.value)===String(old)))el.value=old;else el.value=''};
+ // Ordre de sélection : type (bâtiment/façade), étage/façade, puis métier.
+ const ty=$('chType'),oldType=ty.value;
+ ty.innerHTML=`<option value="">${ct('allTypes')}</option><option value="building">${ct('building')}</option><option value="facade">${ct('facade')}</option>`;
+ ty.value=['building','facade'].includes(oldType)?oldType:'';
+ const typeScopes=scopes.filter(x=>!ty.value||x.type===ty.value);
+ const oldLoc=$('chLoc').value;
+ const locations=[...new Set(typeScopes.map(x=>x.location).filter(x=>x&&x!=='—'))].sort((a,b)=>a.localeCompare(b));
+ set('chLoc',locations.map(name=>({value:name,label:name})),ct('allLocs'));
+ if(oldLoc&&!locations.includes(oldLoc))$('chLoc').value='';
+ const tradeScopes=typeScopes.filter(x=>!$('chLoc').value||x.location===$('chLoc').value);
+ const trades=[...new Set(tradeScopes.map(x=>x.name).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+ set('chMetier',trades.map(name=>({value:name,label:name})),ct('allTrades'));
+ // Le filtre Bloc n'intervient plus dans la sélection de la courbe.
+ const bloc=$('chBloc');if(bloc){bloc.innerHTML=`<option value="">${ct('allBlocks')}</option>`;bloc.value=''}
  return scopes;
 }
 
@@ -2155,7 +2162,7 @@ async function exportChartsPDF(){
  const groups=chartFiltered();
  const modeNames={bar:'Barres',line:'Linéaire',donut:'Donut',area:'Aires'};
  const selected=id=>{const el=$(id);return el&&el.selectedIndex>=0?el.options[el.selectedIndex].textContent.trim():'—'};
- const filters=[['Bloc',selected('chBloc')],['Étage / Façade',selected('chLoc')],['Métier',selected('chMetier')],['Type',selected('chType')]];
+ const filters=[['Type',selected('chType')],['Étage / Façade',selected('chLoc')],['Métier',selected('chMetier')]];
  const graphic=$('chartGraphic').innerHTML;
  const kpis=[['Avancement global',$('chGlobal').textContent],['Nombre de métiers',$('chTradeCount').textContent],['Métiers avancés (≥80%)',$('chAdvanced').textContent],['Métiers en retard (<30%)',$('chLate').textContent]];
  const clone=id=>$(id).innerHTML;
